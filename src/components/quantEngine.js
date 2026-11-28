@@ -54,22 +54,46 @@ export function ols(x, y) {
   return { n, b, se };
 }
 
-// برآورد h² از رگرسیون نتاج بر والدین (حداقل ۱۰ جفت)
+// سال تولد به‌عنوان گروه همزمان؛ بدون تاریخ معتبر همه در یک گروه
+export const yearKey = (b) => {
+  const t = new Date(b.birthDate).getTime();
+  return isFinite(t) ? String(new Date(t).getFullYear()) : "?";
+};
+
+// مرکزسازی x و y درون هر گروه (حذف روند ژنتیکی و محیطی بین سال‌ها)
+export function centerByGroup(items) {
+  const g = new Map();
+  items.forEach((it) => { if (!g.has(it.k)) g.set(it.k, []); g.get(it.k).push(it); });
+  const x = [], y = [];
+  let groups = 0;
+  g.forEach((arr) => {
+    if (arr.length < 3) return;
+    groups++;
+    const mx = arr.reduce((a, b) => a + b.x, 0) / arr.length;
+    const my = arr.reduce((a, b) => a + b.y, 0) / arr.length;
+    arr.forEach((it) => { x.push(it.x - mx); y.push(it.y - my); });
+  });
+  return { x, y, groups };
+}
+
+// برآورد h² از رگرسیون نتاج بر والدین، درون گروه‌های سال تولد نتاج (حداقل ۱۰ جفت)
 export function estimateH2(breeders, field) {
   const byId = new Map(breeders.map((b) => [b.id, b]));
-  const mp = { x: [], y: [] }, sire = { x: [], y: [] }, dam = { x: [], y: [] };
+  const mp = [], sire = [], dam = [];
   breeders.forEach((o) => {
     const y = toNum(o[field]);
     if (!isFinite(y)) return;
+    const k = yearKey(o);
     const s = byId.get(o.sireId), d = byId.get(o.damId);
     const ps = s ? toNum(s[field]) : NaN, pd = d ? toNum(d[field]) : NaN;
-    if (isFinite(ps) && isFinite(pd)) { mp.x.push((ps + pd) / 2); mp.y.push(y); }
-    if (isFinite(ps)) { sire.x.push(ps); sire.y.push(y); }
-    if (isFinite(pd)) { dam.x.push(pd); dam.y.push(y); }
+    if (isFinite(ps) && isFinite(pd)) mp.push({ x: (ps + pd) / 2, y, k });
+    if (isFinite(ps)) sire.push({ x: ps, y, k });
+    if (isFinite(pd)) dam.push({ x: pd, y, k });
   });
-  const make = (name, d, mult) => {
-    const r = d.x.length >= 10 ? ols(d.x, d.y) : null;
-    return { name, n: d.x.length, h2: r ? r.b * mult : null, se: r ? r.se * mult : null };
+  const make = (name, items, mult) => {
+    const c = centerByGroup(items);
+    const r = c.x.length >= 10 ? ols(c.x, c.y) : null;
+    return { name, n: c.x.length, h2: r ? r.b * mult : null, se: r ? r.se * mult : null, groups: c.groups };
   };
   return [
     make("نتاج × میانگین والدین", mp, 1),
@@ -128,8 +152,9 @@ export function sampleVar(vals) {
   return vals.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1);
 }
 
-// خروجی: { mu, rows:[{id, ebv, acc, y, F}], sa2, se2, vp, nrec } یا { error }
-export function blup(breeders, field, h2) {
+// اثر ثابت: سال تولد (اگر رکوردها حداقل در ۲ سال متفاوت باشند) وگرنه میانگین کل
+// خروجی: { mu, rows:[{id, ebv, acc, y, F}], sa2, se2, vp, nrec, levels } یا { error }
+export function blup(breeders, field, h2, opts = {}) {
   if (!(h2 > 0 && h2 < 1)) return { error: "h2" };
   if (breeders.length > BLUP_MAX) return { error: "size" };
   const ped = buildPedigree(breeders);
@@ -138,7 +163,24 @@ export function blup(breeders, field, h2) {
   const y = breeders.map((b) => toNum(b[field]));
   const recIdx = y.map((v, i) => (isFinite(v) ? i : -1)).filter((i) => i >= 0);
   if (recIdx.length < 5) return { error: "records" };
-  const vp = sampleVar(recIdx.map((i) => y[i]));
+
+  let keys = breeders.map(yearKey);
+  let levels = [...new Set(recIdx.map((i) => keys[i]))];
+  const within = (ks, lv) => {
+    const sum = new Map(), cnt = new Map();
+    recIdx.forEach((i) => { sum.set(ks[i], (sum.get(ks[i]) || 0) + y[i]); cnt.set(ks[i], (cnt.get(ks[i]) || 0) + 1); });
+    let ss = 0;
+    recIdx.forEach((i) => { ss += (y[i] - sum.get(ks[i]) / cnt.get(ks[i])) ** 2; });
+    return { ss, df: recIdx.length - lv };
+  };
+  if (opts.groups === false || levels.length < 2 || within(keys, levels.length).df < 5) {
+    keys = keys.map(() => "all");
+    levels = ["all"];
+  }
+  const L = levels.length;
+  const lvl = new Map(levels.map((k2, j) => [k2, j]));
+  const w = within(keys, L);
+  const vp = L > 1 ? w.ss / w.df : sampleVar(recIdx.map((i) => y[i]));
   if (!(vp > 0)) return { error: "variance" };
 
   const sa2 = h2 * vp, se2 = (1 - h2) * vp, alpha = se2 / sa2;
@@ -150,26 +192,31 @@ export function blup(breeders, field, h2) {
   const F = breeders.map((b) => ped.selfF(b.id));
   const Ainv = buildAinv(parents, F);
 
-  const N = n + 1;
+  const N = L + n;
   const C = Array.from({ length: N }, () => new Array(N).fill(0));
   const rhs = new Array(N).fill(0);
-  C[0][0] = recIdx.length;
   recIdx.forEach((i) => {
-    C[0][i + 1] = 1; C[i + 1][0] = 1; C[i + 1][i + 1] += 1;
-    rhs[0] += y[i]; rhs[i + 1] = y[i];
+    const j = lvl.get(keys[i]);
+    C[j][j] += 1;
+    C[j][L + i] += 1; C[L + i][j] += 1; C[L + i][L + i] += 1;
+    rhs[j] += y[i]; rhs[L + i] = y[i];
   });
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) C[i + 1][j + 1] += Ainv[i][j] * alpha;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) C[L + i][L + j] += Ainv[i][j] * alpha;
 
   const Cinv = invertMatrix(C);
   if (!Cinv) return { error: "singular" };
   const sol = Cinv.map((row) => row.reduce((a, v, j) => a + v * rhs[j], 0));
 
+  let mu = 0;
+  levels.forEach((k2, j) => { mu += sol[j] * recIdx.filter((i) => keys[i] === k2).length; });
+  mu /= recIdx.length;
+
   const rows = breeders.map((b, i) => {
-    const pev = Cinv[i + 1][i + 1] * se2;
+    const pev = Cinv[L + i][L + i] * se2;
     const rel = 1 - pev / (sa2 * (1 + F[i]));
-    return { id: b.id, ebv: sol[i + 1], acc: Math.sqrt(Math.max(0, Math.min(1, rel))), y: isFinite(y[i]) ? y[i] : null, F: F[i] };
+    return { id: b.id, ebv: sol[L + i], acc: Math.sqrt(Math.max(0, Math.min(1, rel))), y: isFinite(y[i]) ? y[i] : null, F: F[i] };
   });
-  return { mu: sol[0], rows, sa2, se2, vp, nrec: recIdx.length };
+  return { mu, rows, sa2, se2, vp, nrec: recIdx.length, levels: L };
 }
 
 /* ---------------- فاصله نسلی ---------------- */
@@ -206,4 +253,4 @@ export function geneticGain({ pm, pf, rm, rf, Lm, Lf, sigmaA }) {
     perGen: ((im * rm + iff * rf) / 2) * sigmaA,
     perYear: ((im * rm + iff * rf) * sigmaA) / (Lm + Lf),
   };
-}
+          }
