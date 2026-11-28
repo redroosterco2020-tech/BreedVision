@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import QuantValidate from "./QuantValidate.jsx";
 import PopSim from "./PopSim.jsx";
 import QuantIndex from "./QuantIndex.jsx";
 import QuantGenetics from "./QuantGenetics.jsx";
@@ -19,6 +20,7 @@ const SECTIONS = [
     { id: "quant", label: "ژنتیک کمی و EBV", Comp: QuantGenetics },
     { id: "qindex", label: "شاخص انتخاب چندصفتی", Comp: QuantIndex },
     { id: "popsim", label: "شبیه‌سازی چندنسلی", Comp: PopSim },
+    { id: "qvalid", label: "اعتبارسنجی پیش‌بینی‌ها", Comp: QuantValidate },
     { id: "cross", label: "شبیه‌ساز تلاقی نژادها", Comp: CrossbreedingSimulator },
   { id: "chromo", label: "کروموزوم‌شناسی", Comp: ChromosomeEncyclopedia },
   { id: "bank", label: "بانک ژنتیک", Comp: GeneticBank },
